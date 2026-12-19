@@ -173,3 +173,42 @@ def test_runner_summary_string(runner: SLORunner) -> None:
     summary = result.summary()
     assert "SLOs evaluated" in summary
     assert "passing" in summary
+
+
+def test_recovery_after_runner_restart(tmp_path: Path) -> None:
+    """Keep one incident across a restart, then verify recovery before closure."""
+    store = tmp_path / "incidents.json"
+    runner = SLORunner(catalog_path=CATALOG_PATH, incident_store=store)
+    healthy = {w: _healthy_readings(w) for w in WINDOWS}
+    degraded = {w: _degraded_readings(w) for w in WINDOWS}
+    actions = ["vm_restart", "health_check"]
+
+    baseline = runner.run(healthy, pending_actions=actions)
+    assert baseline.total_slos_evaluated == 6 * len(WINDOWS)
+    assert baseline.gate_checks["vm_restart"].allowed
+    assert not baseline.new_incidents
+
+    outage = runner.run(degraded, pending_actions=actions)
+    assert outage.gate_checks["vm_restart"].blocked
+    assert outage.gate_checks["health_check"].allowed
+    assert len(outage.new_incidents) == 1
+    incident = outage.new_incidents[0]
+    assert incident.slo_id == "proxmox-api-availability"
+
+    # A new process reads the existing incident instead of opening a duplicate.
+    restarted = SLORunner(catalog_path=CATALOG_PATH, incident_store=store)
+    repeat = restarted.run(degraded, pending_actions=actions)
+    assert repeat.gate_checks["vm_restart"].blocked
+    assert not repeat.new_incidents
+
+    recovered = restarted.run(healthy, pending_actions=actions)
+    assert not recovered.alerts
+    assert recovered.gate_checks["vm_restart"].allowed
+    manager = restarted.incident_mgr
+    assert [i.id for i in manager.get_open_incidents()] == [incident.id]
+
+    manager.resolve_incident(incident.id, root_cause="Simulated API failures")
+    manager.close_incident(incident.id)
+    history = IncidentManager(store_path=store)
+    assert not history.get_open_incidents()
+    assert history.incidents[incident.id].status == IncidentStatus.CLOSED
