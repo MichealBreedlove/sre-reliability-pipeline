@@ -206,8 +206,11 @@ with open(f"docs/postmortems/{inc.id}.md", "w") as f:
 # Install dependencies
 pip install -r requirements.txt
 
-# All tests (38+ cases)
-pytest tests/ -v
+# Run the full synthetic suite
+python -m pytest tests/ -v
+
+# Follow a simulated outage through a runner restart and recovery
+python -m pytest tests/test_integration.py::test_recovery_after_runner_restart -v
 
 # SLO tests only (Priority 27)
 bash scripts/test_priority27_slo.sh
@@ -249,6 +252,5 @@ Ensure `conftest.py` is present in the `tests/` directory and that
 `scripts/slo/` and `scripts/incident/` exist. Run pytest from the repo root:
 
 ```bash
-cd /path/to/sre-pipeline-work
-pytest tests/ -v
+python -m pytest tests/ -v
 ```

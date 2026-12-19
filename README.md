@@ -1,99 +1,43 @@
-# SRE Reliability Pipeline
+# SRE reliability pipeline
 
-Reliability automation system implementing SLO evaluation, burn-rate alerting, incident response workflows, and auto-generated postmortems.
+[![Reliability tests](https://github.com/MichealBreedlove/sre-reliability-pipeline/actions/workflows/reliability.yml/badge.svg?branch=main)](https://github.com/MichealBreedlove/sre-reliability-pipeline/actions/workflows/reliability.yml)
 
-Built for a 4-node homelab cluster. Part of the infrastructure documented at [michealbreedlove.com](https://michealbreedlove.com).
+**Should a scheduled VM restart go ahead while the API is dropping requests?** I built this Python project for my four-node homelab to make that decision explicit. It evaluates service measurements, recommends whether an action can proceed and keeps an incident record across runs.
 
----
+[Follow the recovery test](tests/test_integration.py#L178) · [Inspect the decision rules](scripts/slo/slo_gate.py) · [Read the lab case study](https://www.michealbreedlove.com/case-study-sre-pipeline.html)
 
-## Overview
+## Reproduce the decision
 
-This pipeline provides production-grade SRE practices applied to homelab infrastructure:
+The integration test uses synthetic data, a temporary incident file and no live infrastructure. The runner evaluates proposed actions without executing them.
 
-- **SLO Evaluation** — 6 service-level objectives tracked across 5 sliding time windows
-- **Burn-Rate Alerting** — Detects accelerating error budget consumption before SLO breach
-- **Incident Management** — Automated detection, severity classification, and escalation
-- **Postmortem Generation** — Auto-generated reports with timeline, root cause, and action items
-- **Safety Gates** — Block risky automation when error budget is exhausted
-- **Acceptance Tests** — 38+ tests validate every pipeline component
+| Stage | Input | Expected behavior |
+| --- | --- | --- |
+| Baseline | 3,598 of 3,600 API requests succeed | Allow the restart. No incident opens. |
+| Degradation | 3,480 of 3,600 requests succeed | Block the restart, allow health checks and open one incident. |
+| Runner restart | Reload the incident file and repeat the degraded inputs | Keep the restart blocked and avoid a duplicate incident. |
+| Recovery | Restore the baseline readings | Allow the restart again. The incident stays open for review until explicitly resolved and closed. |
 
----
-
-## Architecture
-
-```
-┌─────────────┐    ┌──────────────┐    ┌───────────────┐
-│ SLI Sources │───>│ SLO Evaluator│───>│ Budget Tracker│
-└─────────────┘    └──────────────┘    └───────┬───────┘
-                                               │
-                   ┌──────────────┐    ┌───────▼───────┐
-                   │  Safety Gate │<───│ Burn-Rate Calc│
-                   └──────┬───────┘    └───────────────┘
-                          │
-              ┌───────────▼───────────┐
-              │  Incident Manager     │
-              │  (detect/track/close) │
-              └───────────┬───────────┘
-                          │
-              ┌───────────▼───────────┐
-              │  Postmortem Generator │
-              └───────────────────────┘
-```
-
----
-
-## Key Components
-
-| Component | Purpose | Language |
-|---|---|---|
-| `slo_eval.py` | Evaluate SLOs against SLI data | Python |
-| `burn_rate.py` | Calculate burn rate across time windows | Python |
-| `slo_gate.py` | Safety gate — block actions on budget exhaustion | Python |
-| `incident_manager.py` | Incident lifecycle management | Python |
-| `incident_render.py` | Postmortem report generation | Python |
-| `slo_runner.py` | Orchestrator — runs full evaluation cycle | Python |
-
----
-
-## Results
-
-| Metric | Value |
-|---|---|
-| SLOs tracked | 6 |
-| Time windows | 5 (1h, 6h, 24h, 7d, 30d) |
-| Tests passing | 38+ |
-| Avg TTR | 13 minutes |
-| False positives | 0 |
-
----
-
-## Usage
+Run these commands from the repository root with Python 3.11, 3.12 or 3.13 in a virtual environment.
 
 ```bash
-# Run SLO evaluation cycle
-python scripts/slo/slo_eval.py --config config/slo_catalog.json
-
-# Run incident check
-python scripts/incident/incident_manager.py --tick
-
-# Run all tests
-bash scripts/test_priority27_slo.sh
-bash scripts/incident/test_priority28_incidents.sh
+python -m pip install -r requirements.txt
+python -m pytest tests/test_integration.py::test_recovery_after_runner_restart -v
+python -m pytest tests/ -q
 ```
 
----
+[GitHub Actions](.github/workflows/reliability.yml) runs the full suite on pull requests to `main` and on pushes to `main`. The linked run history gives the test results for each revision.
 
-## Security Considerations
+## How the pipeline works
 
-- No credentials stored in the repository
-- All configuration values use environment variables or local policy files
-- Incident reports are sanitized before any public rendering
+1. [Evaluate the readings](scripts/slo/slo_eval.py). The [catalog](config/slo_catalog.json) contains six objectives across five windows from one hour to 30 days. A complete input set produces 30 evaluations.
+2. [Check the error budget](scripts/slo/burn_rate.py). The evaluator estimates how far a reading misses its target. The calculator compares the resulting budget consumption with a window-specific allowance.
+3. [Decide which actions can proceed](scripts/slo/slo_gate.py). Read-only health checks stay available even when the gate blocks higher-risk changes.
+4. [Track the incident](scripts/incident/incident_manager.py). The [runner](scripts/slo/slo_runner.py) opens an incident on a critical alert unless one is already open for that objective. A reviewer can record the cause and follow-up work for the [postmortem](scripts/incident/incident_render.py).
 
----
+## What the results mean
 
-## Links
+The test inputs are synthetic. The lab model uses capped target shortfalls as an approximation of budget consumption. Missing service readings are skipped, so a pass count only covers the readings supplied.
 
-- [Case Study](https://michealbreedlove.com/case-study-sre-pipeline.html)
-- [AI Cluster Architecture](https://michealbreedlove.com/ai-cluster.html)
-- [Portfolio](https://michealbreedlove.com)
-- [Lab Repository](https://github.com/MichealBreedlove/Lab)
+The [February lab incident](https://www.michealbreedlove.com/case-study-sre-pipeline.html) took 13 minutes from opening to closure. That figure describes one inference slowdown. The summary-report test separately averages two fictional durations of 10 and 16 minutes. The suite measures software behavior and provides no estimate of live false-positive rates.
+
+[Operations runbook](docs/runbook.md) · [Lab architecture](https://www.michealbreedlove.com/ai-cluster.html) · [Portfolio](https://www.michealbreedlove.com/)
